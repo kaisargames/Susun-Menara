@@ -1,0 +1,68 @@
+{
+  "entities": {
+    "LeaderboardScore": {
+      "title": "Leaderboard Score",
+      "description": "Public high-score entry for a signed-in Susun Menara player (no PII).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID matching the document ID.",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "description": "Filtered player nickname displayed on the global leaderboard.",
+          "maxLength": 14,
+          "pattern": "^[A-Za-z0-9_ ]+$"
+        },
+        "country": {
+          "type": "string",
+          "description": "Two-letter country code for the player's chosen flag.",
+          "maxLength": 2
+        },
+        "floors": {
+          "type": "integer",
+          "description": "Highest stacked floor count achieved."
+        },
+        "residents": {
+          "type": "integer",
+          "description": "Total residents housed in the tower."
+        },
+        "score": {
+          "type": "integer",
+          "description": "Best total score achieved."
+        },
+        "level": {
+          "type": "integer",
+          "description": "Highest Nusantara zone level reached (1 to 6)."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Firestore server timestamp when the player first submitted a score."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Firestore server timestamp of the latest score or profile update."
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "country",
+        "floors",
+        "residents",
+        "score",
+        "level",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/scores/{userId}": {
+      "schema": "LeaderboardScore",
+      "description": "Public real-time Global Leaderboard entries keyed by owner Firebase Auth UID."
+    }
+  }
+}

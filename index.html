@@ -654,6 +654,19 @@
           </div>
 
           <form id="profileForm" class="flex-1 overflow-y-auto px-4 py-3.5 flex flex-col gap-3">
+            <!-- Google Account Sync Row -->
+            <div id="profileAuthBar" class="rounded-2xl bg-slate-50 border border-slate-200/90 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+              <div class="min-w-0">
+                <div id="profileAuthStatus" class="font-extrabold text-slate-800 truncate">Akun Global: Belum masuk</div>
+                <div id="profileAuthSub" class="text-[10.5px] text-slate-500 truncate">Masuk dengan Google untuk sinkronisasi skor global</div>
+              </div>
+              <button id="btnProfileAuth" type="button"
+                class="rounded-xl bg-white border border-slate-300 hover:border-amber-500 px-2.5 py-1.5 text-[11px] font-extrabold text-slate-800 shrink-0 shadow-sm cursor-pointer">
+                Masuk Google
+              </button>
+            </div>
+            <div id="profileAuthFallback" class="hidden-el rounded-xl bg-amber-50 border border-amber-300 px-3 py-2 text-[11px] font-bold text-amber-900"></div>
+
             <!-- Name Input -->
             <div class="space-y-1.5">
               <div class="flex items-center justify-between text-xs font-extrabold text-slate-800">
@@ -832,7 +845,11 @@
                   Kirim
                 </button>
               </div>
+              <p id="submitAuthHint" class="text-[10px] font-semibold text-slate-500 leading-tight">
+                Saat kirim pertama kali, kamu akan diminta Masuk dengan Google agar skor sinkron real-time di semua perangkat.
+              </p>
               <p id="submitScoreMsg" class="hidden-el text-[11px] font-semibold leading-snug"></p>
+              <div id="submitAuthFallback" class="hidden-el rounded-xl bg-white border border-amber-300 px-2.5 py-2 text-[11px] font-bold text-amber-900"></div>
             </form>
 
             <!-- Tactile Bottom Action Bar -->
@@ -852,6 +869,319 @@
       </section>
     </div>
   </main>
+
+  <script type="module">
+    import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js';
+    import {
+      getAuth,
+      GoogleAuthProvider,
+      signInWithPopup,
+      signOut,
+      onAuthStateChanged
+    } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
+    import {
+      getFirestore,
+      collection,
+      doc,
+      getDoc,
+      setDoc,
+      query,
+      orderBy,
+      limit,
+      onSnapshot,
+      serverTimestamp
+    } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
+
+    const FIREBASE_CONFIG = {
+      apiKey: 'AIzaSyAnTZqwO4s6RSLfqDBibjNS75sLhH7vtoI',
+      appId: '1:190949152161:web:a1b898dd7ef41ebf2de7e0',
+      authDomain: 'superb-hallway-2tpdm.firebaseapp.com',
+      messagingSenderId: '190949152161',
+      projectId: 'superb-hallway-2tpdm',
+      storageBucket: 'superb-hallway-2tpdm.firebasestorage.app',
+      firestoreDatabaseId: 'susun-menara-db'
+    };
+
+    const OperationType = {
+      CREATE: 'create',
+      UPDATE: 'update',
+      DELETE: 'delete',
+      LIST: 'list',
+      GET: 'get',
+      WRITE: 'write'
+    };
+
+    const app = initializeApp(FIREBASE_CONFIG);
+    const auth = getAuth(app);
+    const db = getFirestore(app, FIREBASE_CONFIG.firestoreDatabaseId);
+    const googleProvider = new GoogleAuthProvider();
+    googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+    function handleFirestoreError(error, operationType, path) {
+      const u = auth.currentUser;
+      const errInfo = {
+        error: error instanceof Error ? error.message : String(error),
+        operationType,
+        path,
+        authInfo: {
+          userId: u ? u.uid : null,
+          email: u ? u.email : null,
+          emailVerified: u ? u.emailVerified : null,
+          isAnonymous: u ? u.isAnonymous : null,
+          tenantId: u ? u.tenantId : null,
+          providerInfo: u && Array.isArray(u.providerData)
+            ? u.providerData.map(p => ({ providerId: p.providerId, email: p.email }))
+            : []
+        }
+      };
+      console.error('Firestore Error: ', JSON.stringify(errInfo));
+      return errInfo;
+    }
+
+    const listeners = {
+      leaderboard: [],
+      auth: []
+    };
+
+    const cloudState = {
+      status: 'loading', // 'loading' | 'live' | 'error'
+      entries: [],
+      user: null,
+      myDoc: null,
+      lastError: null
+    };
+
+    function emitLeaderboard() {
+      for (const fn of listeners.leaderboard) {
+        try { fn(cloudState); } catch (_) {}
+      }
+    }
+
+    function emitAuth() {
+      for (const fn of listeners.auth) {
+        try { fn(cloudState); } catch (_) {}
+      }
+    }
+
+    // Real-time Global Leaderboard subscription (public read, zero PII)
+    const scoresQuery = query(
+      collection(db, 'scores'),
+      orderBy('score', 'desc'),
+      limit(50)
+    );
+
+    onSnapshot(
+      scoresQuery,
+      (snapshot) => {
+        const list = [];
+        snapshot.forEach((docSnap) => {
+          const d = docSnap.data();
+          if (!d || typeof d.score !== 'number') return;
+          list.push({
+            id: docSnap.id,
+            uid: d.uid || docSnap.id,
+            name: String(d.name || 'Arsitek'),
+            country: String(d.country || 'ID'),
+            floors: Math.max(1, Math.round(Number(d.floors) || 1)),
+            residents: Math.max(0, Math.round(Number(d.residents) || 0)),
+            score: Math.max(1, Math.round(Number(d.score) || 1)),
+            level: Math.max(1, Math.min(6, Math.round(Number(d.level) || 1)))
+          });
+        });
+        list.sort((a, b) => (b.score - a.score) || (b.floors - a.floors));
+        cloudState.entries = list;
+        cloudState.status = 'live';
+        cloudState.lastError = null;
+        emitLeaderboard();
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'scores');
+        cloudState.status = 'error';
+        cloudState.lastError = err && err.message ? err.message : 'Gagal memuat papan skor.';
+        emitLeaderboard();
+      }
+    );
+
+    onAuthStateChanged(auth, async (user) => {
+      cloudState.user = user || null;
+      cloudState.myDoc = null;
+      if (user) {
+        try {
+          const snap = await getDoc(doc(db, 'scores', user.uid));
+          if (snap.exists()) {
+            cloudState.myDoc = snap.data();
+          }
+        } catch (err) {
+          handleFirestoreError(err, OperationType.GET, `scores/${user.uid}`);
+        }
+      }
+      emitAuth();
+      emitLeaderboard();
+    });
+
+    function getStandaloneUrl() {
+      const url = new URL(window.location.href);
+      if (url.hostname === '127.0.0.1') {
+        url.hostname = 'localhost';
+      }
+      return url.toString();
+    }
+
+    function isPopupFallbackError(code) {
+      return code === 'auth/popup-blocked'
+        || code === 'auth/popup-closed-by-user'
+        || code === 'auth/cancelled-popup-request'
+        || code === 'auth/unauthorized-domain'
+        || code === 'auth/operation-not-supported-in-this-environment';
+    }
+
+    async function ensureGoogleSignIn() {
+      const standaloneUrl = new URL(window.location.href);
+      if (standaloneUrl.hostname === '127.0.0.1') {
+        standaloneUrl.hostname = 'localhost';
+        window.location.replace(standaloneUrl.toString());
+        return { ok: false, redirected: true };
+      }
+
+      if (auth.currentUser) {
+        return { ok: true, user: auth.currentUser };
+      }
+
+      try {
+        const cred = await signInWithPopup(auth, googleProvider);
+        cloudState.user = cred.user;
+        emitAuth();
+        return { ok: true, user: cred.user };
+      } catch (err) {
+        const code = err && err.code ? err.code : '';
+        const needsBrowserOpen = (window.self !== window.top) || isPopupFallbackError(code);
+        let reason = 'Gagal masuk dengan Google. Coba lagi ya.';
+        if (code === 'auth/popup-closed-by-user') {
+          reason = 'Login Google dibatalkan. Masuk dulu agar skormu tercatat di Papan Global.';
+        } else if (code === 'auth/popup-blocked') {
+          reason = 'Popup login diblokir browser. Buka game di browser utama (Chrome/Safari) untuk masuk.';
+        } else if (code === 'auth/unauthorized-domain') {
+          reason = 'Domain ini sedang disiapkan untuk login Google. Tunggu 1 menit lalu muat ulang halaman.';
+        }
+        return {
+          ok: false,
+          code,
+          reason,
+          needsBrowserOpen,
+          standaloneUrl: getStandaloneUrl()
+        };
+      }
+    }
+
+    async function signOutGoogle() {
+      await signOut(auth);
+      cloudState.user = null;
+      cloudState.myDoc = null;
+      emitAuth();
+      emitLeaderboard();
+    }
+
+    async function submitScore({ name, country, floors, residents, score, level }) {
+      const signInRes = await ensureGoogleSignIn();
+      if (!signInRes.ok) return signInRes;
+
+      const user = signInRes.user;
+      const docRef = doc(db, 'scores', user.uid);
+      const cleanFloors = Math.max(1, Math.min(500, Math.round(Number(floors) || 1)));
+      const cleanResidents = Math.max(0, Math.min(50000, Math.round(Number(residents) || 0)));
+      const cleanScore = Math.max(1, Math.min(500000, Math.round(Number(score) || 1)));
+      const cleanLevel = Math.max(1, Math.min(6, Math.round(Number(level) || 1)));
+
+      let existing = null;
+      try {
+        const snap = await getDoc(docRef);
+        if (snap.exists()) existing = snap.data();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.GET, `scores/${user.uid}`);
+        return { ok: false, reason: 'Gagal memeriksa rekor sebelumnya. Cek koneksi internetmu.' };
+      }
+
+      const isUpdate = Boolean(existing);
+      const prevScore = isUpdate ? Math.round(Number(existing.score) || 0) : 0;
+      const prevFloors = isUpdate ? Math.round(Number(existing.floors) || 1) : 0;
+      const beatsRecord = !isUpdate || cleanScore > prevScore || (cleanScore === prevScore && cleanFloors > prevFloors);
+
+      const payload = {
+        uid: user.uid,
+        name,
+        country,
+        floors: beatsRecord ? cleanFloors : Math.max(1, prevFloors),
+        residents: beatsRecord ? cleanResidents : Math.max(0, Math.round(Number(existing.residents) || 0)),
+        score: beatsRecord ? cleanScore : Math.max(1, prevScore),
+        level: beatsRecord ? cleanLevel : Math.max(1, Math.min(6, Math.round(Number(existing.level) || 1))),
+        createdAt: isUpdate && existing.createdAt ? existing.createdAt : serverTimestamp(),
+        updatedAt: serverTimestamp()
+      };
+
+      try {
+        await setDoc(docRef, payload);
+        cloudState.myDoc = { ...payload };
+        emitAuth();
+        const rankIdx = cloudState.entries.findIndex(x => x.uid === user.uid);
+        return {
+          ok: true,
+          beatsRecord,
+          keptHigherScore: !beatsRecord ? prevScore : null,
+          rank: rankIdx >= 0 ? rankIdx + 1 : 0,
+          entry: payload
+        };
+      } catch (err) {
+        handleFirestoreError(err, isUpdate ? OperationType.UPDATE : OperationType.CREATE, `scores/${user.uid}`);
+        return { ok: false, reason: 'Gagal menyimpan skor ke server. Coba lagi sebentar ya.' };
+      }
+    }
+
+    async function syncProfileIdentity(name, country) {
+      if (!auth.currentUser) return { ok: true, synced: false };
+      const user = auth.currentUser;
+      const docRef = doc(db, 'scores', user.uid);
+      try {
+        const snap = await getDoc(docRef);
+        if (!snap.exists()) return { ok: true, synced: false };
+        const existing = snap.data();
+        const payload = {
+          uid: user.uid,
+          name: name || existing.name,
+          country: country || existing.country,
+          floors: Math.max(1, Math.min(500, Math.round(Number(existing.floors) || 1))),
+          residents: Math.max(0, Math.min(50000, Math.round(Number(existing.residents) || 0))),
+          score: Math.max(1, Math.min(500000, Math.round(Number(existing.score) || 1))),
+          level: Math.max(1, Math.min(6, Math.round(Number(existing.level) || 1))),
+          createdAt: existing.createdAt,
+          updatedAt: serverTimestamp()
+        };
+        await setDoc(docRef, payload);
+        cloudState.myDoc = { ...payload };
+        return { ok: true, synced: true };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `scores/${user.uid}`);
+        return { ok: false, synced: false };
+      }
+    }
+
+    window.__SUSUN_CLOUD = {
+      getState: () => cloudState,
+      getStandaloneUrl,
+      onLeaderboard(fn) {
+        listeners.leaderboard.push(fn);
+        fn(cloudState);
+      },
+      onAuth(fn) {
+        listeners.auth.push(fn);
+        fn(cloudState);
+      },
+      signInWithGoogle: ensureGoogleSignIn,
+      signOutGoogle,
+      submitScore,
+      syncProfileIdentity
+    };
+    window.dispatchEvent(new CustomEvent('susun-cloud-ready', { detail: window.__SUSUN_CLOUD }));
+  </script>
 
   <script>
   (() => {
@@ -1054,21 +1384,7 @@
       return `<svg width="${w}" height="${h}" viewBox="0 0 24 16" class="inline-block rounded-[3px] shadow-sm ring-1 ring-black/15 shrink-0" aria-hidden="true">${inner}</svg>`;
     }
 
-    const SCOREBOARD_API_URL = ''; // Connect to Cloud Run / Firestore endpoint when deployed live
     const STORAGE_KEY = 'susun_menara_save_v5';
-    const LB_STORAGE_KEY = 'susun_menara_lb_v5';
-
-    const DEFAULT_LEADERBOARD = [
-      { id: 'seed-1', name: 'NusaArsitek',   country: 'ID', floors: 48, residents: 1140, score: 19650, level: 5, mine: false },
-      { id: 'seed-2', name: 'TokyoSkyline',  country: 'JP', floors: 41, residents: 940,  score: 15820, level: 5, mine: false },
-      { id: 'seed-3', name: 'GarudaPuncak',  country: 'ID', floors: 35, residents: 790,  score: 12940, level: 4, mine: false },
-      { id: 'seed-4', name: 'SeoulTower99',  country: 'KR', floors: 30, residents: 650,  score: 10480, level: 4, mine: false },
-      { id: 'seed-5', name: 'KualaRaya',     country: 'MY', floors: 25, residents: 510,  score: 8120,  level: 3, mine: false },
-      { id: 'seed-6', name: 'MerlionBuild',  country: 'SG', floors: 21, residents: 420,  score: 6450,  level: 3, mine: false },
-      { id: 'seed-7', name: 'BetawiJaya',    country: 'ID', floors: 17, residents: 305,  score: 4680,  level: 2, mine: false },
-      { id: 'seed-8', name: 'SydneyHarbor',  country: 'AU', floors: 13, residents: 215,  score: 3120,  level: 2, mine: false },
-      { id: 'seed-9', name: 'BintangJogja',  country: 'ID', floors: 9,  residents: 130,  score: 1780,  level: 1, mine: false }
-    ];
 
     function loadSave() {
       try {
@@ -1088,28 +1404,14 @@
       return { bestFloors: 0, bestScore: 0, bestResidents: 0, bestLevel: 1, lastPlayerName: '', country: 'ID' };
     }
 
-    function loadLeaderboard() {
-      try {
-        const raw = localStorage.getItem(LB_STORAGE_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            return parsed.map(r => ({ ...r, country: r.country || 'ID' }));
-          }
-        }
-      } catch (_) {}
-      return DEFAULT_LEADERBOARD.slice();
-    }
-
     let saveData = loadSave();
-    let leaderboardData = loadLeaderboard();
+    let leaderboardData = [];
+    let leaderboardStatus = 'loading'; // 'loading' | 'live' | 'error'
+    let cloudAuthUser = null;
+    let cloudMyDoc = null;
 
     function persistSave() {
       try { localStorage.setItem(STORAGE_KEY, JSON.stringify(saveData)); } catch (_) {}
-    }
-
-    function persistLeaderboard() {
-      try { localStorage.setItem(LB_STORAGE_KEY, JSON.stringify(leaderboardData)); } catch (_) {}
     }
 
     async function submitScoreEntry(name, floors, residents, score, level, countryCode) {
@@ -1117,45 +1419,32 @@
       if (!check.ok) return { ok: false, reason: check.reason };
       const country = getCountryInfo(countryCode || saveData.country).code;
 
-      const entry = {
-        id: `me-${Date.now()}`,
+      const cloud = window.__SUSUN_CLOUD;
+      if (!cloud) {
+        return { ok: false, reason: 'Papan skor global masih menghubungkan. Tunggu sebentar lalu coba lagi.' };
+      }
+
+      const res = await cloud.submitScore({
         name: check.cleanName,
         country,
         floors,
         residents,
         score,
-        level,
-        mine: true
-      };
+        level
+      });
 
-      // Optional live remote API submission when backend endpoint is configured
-      if (SCOREBOARD_API_URL) {
-        try {
-          const res = await fetch(SCOREBOARD_API_URL, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(entry)
-          });
-          if (!res.ok) {
-            const err = await res.json().catch(() => ({}));
-            return { ok: false, reason: err.error || 'Gagal mengirim skor ke server.' };
-          }
-        } catch (_) {
-          return { ok: false, reason: 'Koneksi server gagal. Coba lagi nanti.' };
-        }
-      }
-
-      leaderboardData.push(entry);
-      leaderboardData.sort((a, b) => (b.score - a.score) || (b.floors - a.floors));
-      leaderboardData = leaderboardData.slice(0, 15);
-      persistLeaderboard();
+      if (!res.ok) return res;
 
       saveData.lastPlayerName = check.cleanName;
       saveData.country = country;
+      if (res.entry) {
+        if (res.entry.score > saveData.bestScore) saveData.bestScore = res.entry.score;
+        if (res.entry.floors > saveData.bestFloors) saveData.bestFloors = res.entry.floors;
+        if (res.entry.residents > saveData.bestResidents) saveData.bestResidents = res.entry.residents;
+        if (res.entry.level > saveData.bestLevel) saveData.bestLevel = res.entry.level;
+      }
       persistSave();
-
-      const rank = leaderboardData.findIndex(x => x.id === entry.id) + 1;
-      return { ok: true, rank, entry };
+      return res;
     }
 
     // =========================================================================
@@ -4169,8 +4458,53 @@
       badge.textContent = `${unlockedCount}/6 Terbuka`;
     }
 
+    function renderAuthFallback(containerEl, url) {
+      if (!containerEl) return;
+      containerEl.classList.remove('hidden-el');
+      containerEl.innerHTML = `
+        <div class="flex items-center justify-between gap-2">
+          <span class="leading-snug">Buka di browser utama (Chrome/Safari) jika popup login diblokir.</span>
+          <a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer"
+            class="shrink-0 rounded-lg bg-amber-500 text-white px-2.5 py-1 text-[10.5px] font-black hover:bg-amber-600 transition">
+            Buka di Browser
+          </a>
+        </div>
+      `;
+    }
+
+    function syncAuthUI() {
+      const statusEl = document.getElementById('profileAuthStatus');
+      const subEl = document.getElementById('profileAuthSub');
+      const btnAuth = document.getElementById('btnProfileAuth');
+      const submitHint = document.getElementById('submitAuthHint');
+
+      if (cloudAuthUser) {
+        const label = cloudAuthUser.email || cloudAuthUser.displayName || 'Akun Google';
+        if (statusEl) statusEl.textContent = '✓ Akun Global Terhubung';
+        if (subEl) subEl.textContent = label;
+        if (btnAuth) {
+          btnAuth.textContent = 'Keluar';
+          btnAuth.disabled = false;
+        }
+        if (submitHint) {
+          submitHint.textContent = `Terhubung sebagai ${label} • Skor otomatis sinkron real-time.`;
+        }
+      } else {
+        if (statusEl) statusEl.textContent = 'Akun Global: Belum masuk';
+        if (subEl) subEl.textContent = 'Masuk dengan Google untuk sinkronisasi skor global';
+        if (btnAuth) {
+          btnAuth.textContent = 'Masuk Google';
+          btnAuth.disabled = false;
+        }
+        if (submitHint) {
+          submitHint.textContent = 'Saat kirim pertama kali, kamu akan diminta Masuk dengan Google agar skor sinkron real-time di semua perangkat.';
+        }
+      }
+    }
+
     function renderLeaderboard() {
       const myCountry = getCountryInfo(saveData.country);
+      const myUid = cloudAuthUser ? cloudAuthUser.uid : null;
       lbTabCountryFlag.innerHTML = renderFlagSvg(myCountry.code, 18, 12);
       lbTabCountryLabel.textContent = myCountry.name;
 
@@ -4178,6 +4512,17 @@
       btnLbTabGlobal.classList.toggle('text-sky-100', lbActiveTab !== 'global');
       btnLbTabCountry.classList.toggle('active', lbActiveTab === 'country');
       btnLbTabCountry.classList.toggle('text-sky-100', lbActiveTab !== 'country');
+
+      const statusNoteEl = document.getElementById('lbStatusNote');
+      if (statusNoteEl) {
+        if (leaderboardStatus === 'loading') {
+          statusNoteEl.textContent = '⏳ Menghubungkan papan skor real-time...';
+        } else if (leaderboardStatus === 'error') {
+          statusNoteEl.textContent = '⚠️ Koneksi papan skor terganggu — mencoba memuat ulang';
+        } else {
+          statusNoteEl.textContent = `🟢 Live • ${leaderboardData.length} pemain • Filter anti-kata kasar aktif`;
+        }
+      }
 
       const filtered = lbActiveTab === 'country'
         ? leaderboardData.filter(r => (r.country || 'ID') === myCountry.code)
@@ -4203,6 +4548,7 @@
         }
         const initial = escapeHtml((sl.entry.name || 'A').charAt(0).toUpperCase());
         const isFirst = sl.rank === 1;
+        const isMine = Boolean(myUid && sl.entry.uid === myUid);
         return `
           <div class="flex flex-col items-center gap-1 min-w-0">
             <div class="text-sm leading-none ${isFirst ? 'text-base' : ''}">${sl.crown}</div>
@@ -4212,7 +4558,10 @@
               </div>
               <div class="absolute -bottom-1 -right-1.5">${renderFlagSvg(sl.entry.country || 'ID', 18, 12)}</div>
             </div>
-            <div class="text-[10.5px] font-extrabold text-white truncate max-w-full px-0.5 mt-0.5">${escapeHtml(sl.entry.name)}</div>
+            <div class="text-[10.5px] font-extrabold text-white truncate max-w-full px-0.5 mt-0.5 flex items-center gap-1">
+              <span class="truncate">${escapeHtml(sl.entry.name)}</span>
+              ${isMine ? '<span class="text-[8.5px] px-1 rounded bg-amber-400 text-slate-950 font-black shrink-0">KAMU</span>' : ''}
+            </div>
             <div class="${sl.stepCls} ${sl.hCls} w-full rounded-t-xl px-1 flex flex-col items-center justify-center leading-tight ${sl.textCol}">
               <span class="text-xs font-black tabular-nums">${sl.entry.score.toLocaleString('id-ID')}</span>
               <span class="text-[9.5px] font-bold opacity-85">${sl.entry.floors} Lt • Lv.${sl.entry.level || 1}</span>
@@ -4221,30 +4570,41 @@
         `;
       }).join('');
 
-      // 2. Render Ranked Rows #4+
+      // 2. Render Ranked Rows #4 through #50 (no artificial #12 cutoff!)
       const wrap = document.getElementById('leaderboardList');
       wrap.innerHTML = '';
-      const rest = filtered.slice(3, 12);
-      if (filtered.length === 0) {
-        wrap.innerHTML = `<div class="text-center py-6 text-xs text-slate-500 font-semibold">Belum ada pemain dari ${escapeHtml(myCountry.name)}. Jadilah yang pertama!</div>`;
+      const rest = filtered.slice(3, 50);
+      if (leaderboardStatus === 'loading' && filtered.length === 0) {
+        wrap.innerHTML = `<div class="text-center py-6 text-xs text-slate-500 font-semibold">⏳ Memuat peringkat global secara langsung...</div>`;
+      } else if (leaderboardStatus === 'error' && filtered.length === 0) {
+        wrap.innerHTML = `<div class="text-center py-6 text-xs text-red-600 font-semibold">⚠️ Tidak bisa terhubung ke Papan Skor Global. Periksa koneksi internet lalu coba lagi.</div>`;
+      } else if (filtered.length === 0) {
+        wrap.innerHTML = `<div class="text-center py-6 text-xs text-slate-500 font-semibold">${
+          lbActiveTab === 'country'
+            ? `Belum ada pemain dari ${escapeHtml(myCountry.name)}. Jadilah juara #1 pertama!`
+            : 'Belum ada skor di Papan Global. Main & kirim skormu untuk jadi Juara #1 pertama!'
+        }</div>`;
       } else if (rest.length === 0) {
-        wrap.innerHTML = `<div class="text-center py-4 text-xs text-slate-500 font-semibold">Baru ${filtered.length} juara di papan ${escapeHtml(myCountry.name)}. Kirim skormu untuk naik ke Podium!</div>`;
+        wrap.innerHTML = `<div class="text-center py-4 text-xs text-slate-500 font-semibold">Baru ${filtered.length} juara di papan ${
+          lbActiveTab === 'country' ? escapeHtml(myCountry.name) : 'Global'
+        }. Kirim skormu untuk naik ke Podium!</div>`;
       } else {
         rest.forEach((row, i) => {
           const rank = i + 4;
           const cInfo = getCountryInfo(row.country);
+          const isMine = Boolean(myUid && row.uid === myUid);
           const el = document.createElement('div');
-          el.className = `lb-row ${row.mine ? 'mine' : ''} rounded-2xl px-3 py-2 flex items-center justify-between gap-2 text-xs`;
+          el.className = `lb-row ${isMine ? 'mine' : ''} rounded-2xl px-3 py-2 flex items-center justify-between gap-2 text-xs`;
           el.innerHTML = `
             <div class="flex items-center gap-2.5 min-w-0">
-              <span class="w-6 text-center font-black text-slate-500 tabular-nums">#${rank}</span>
+              <span class="w-7 text-center font-black text-slate-500 tabular-nums">#${rank}</span>
               <div class="flex items-center gap-1.5 shrink-0" title="${escapeHtml(cInfo.name)}">
                 ${renderFlagSvg(cInfo.code, 22, 15)}
               </div>
               <div class="min-w-0">
                 <div class="font-extrabold text-slate-900 truncate flex items-center gap-1">
                   <span class="truncate">${escapeHtml(row.name)}</span>
-                  ${row.mine ? '<span class="text-[9.5px] px-1.5 py-0.5 rounded-full bg-amber-500 text-white font-black shrink-0">KAMU</span>' : ''}
+                  ${isMine ? '<span class="text-[9.5px] px-1.5 py-0.5 rounded-full bg-amber-500 text-white font-black shrink-0">KAMU</span>' : ''}
                 </div>
                 <div class="text-[10.5px] text-slate-500 font-medium">${row.floors} Lt • ${row.residents.toLocaleString('id-ID')} 👥 • Zona ${row.level || 1}</div>
               </div>
@@ -4257,7 +4617,7 @@
 
       // 3. Pinned My Rank Footer Strip
       const myStrip = document.getElementById('lbMyRankStrip');
-      const myIdx = filtered.findIndex(r => r.mine);
+      const myIdx = myUid ? filtered.findIndex(r => r.uid === myUid) : -1;
       if (myIdx >= 0) {
         const mine = filtered[myIdx];
         myStrip.innerHTML = `
@@ -4266,6 +4626,14 @@
             <span>Posisi Kamu: <strong class="text-amber-800">#${myIdx + 1}</strong> (${escapeHtml(mine.name)})</span>
           </span>
           <span class="font-black text-amber-800 tabular-nums shrink-0">${mine.score.toLocaleString('id-ID')} pts</span>
+        `;
+      } else if (cloudMyDoc) {
+        myStrip.innerHTML = `
+          <span class="flex items-center gap-1.5 truncate">
+            ${renderFlagSvg(cloudMyDoc.country || myCountry.code, 18, 12)}
+            <span>Rekor Globalmu: <strong>${cloudMyDoc.floors} Lt</strong> (${escapeHtml(cloudMyDoc.name)})</span>
+          </span>
+          <span class="font-black text-amber-800 tabular-nums shrink-0">${Number(cloudMyDoc.score).toLocaleString('id-ID')} pts</span>
         `;
       } else {
         myStrip.innerHTML = `
@@ -4312,6 +4680,9 @@
       draftProfileCountry = saveData.country || 'ID';
       profileNameInput.value = saveData.lastPlayerName || '';
       profileMsg.classList.add('hidden-el');
+      const authFb = document.getElementById('profileAuthFallback');
+      if (authFb) authFb.classList.add('hidden-el');
+      syncAuthUI();
       document.getElementById('profStatFloors').textContent = `${saveData.bestFloors} Lt`;
       document.getElementById('profStatScore').textContent = saveData.bestScore.toLocaleString('id-ID');
       document.getElementById('profStatZone').textContent = `Lv.${saveData.bestLevel}`;
@@ -4402,6 +4773,65 @@
       leaderboardOverlay.classList.remove('hidden-el');
     }
 
+    function attachCloudBridge(cloud) {
+      if (!cloud || attachCloudBridge._bound) return;
+      attachCloudBridge._bound = true;
+
+      cloud.onLeaderboard((cState) => {
+        leaderboardStatus = cState.status;
+        leaderboardData = cState.entries || [];
+        if (state.screen === 'leaderboard') {
+          renderLeaderboard();
+        }
+      });
+
+      cloud.onAuth((cState) => {
+        cloudAuthUser = cState.user;
+        cloudMyDoc = cState.myDoc;
+        if (cloudMyDoc) {
+          let changed = false;
+          if (cloudMyDoc.name && !saveData.lastPlayerName) {
+            saveData.lastPlayerName = cloudMyDoc.name;
+            changed = true;
+          }
+          if (cloudMyDoc.country && !saveData.country) {
+            saveData.country = cloudMyDoc.country;
+            changed = true;
+          }
+          if (Number(cloudMyDoc.score) > saveData.bestScore) {
+            saveData.bestScore = Number(cloudMyDoc.score);
+            changed = true;
+          }
+          if (Number(cloudMyDoc.floors) > saveData.bestFloors) {
+            saveData.bestFloors = Number(cloudMyDoc.floors);
+            changed = true;
+          }
+          if (Number(cloudMyDoc.residents) > saveData.bestResidents) {
+            saveData.bestResidents = Number(cloudMyDoc.residents);
+            changed = true;
+          }
+          if (Number(cloudMyDoc.level) > saveData.bestLevel) {
+            saveData.bestLevel = Number(cloudMyDoc.level);
+            changed = true;
+          }
+          if (changed) {
+            persistSave();
+            refreshTitleStats();
+          }
+        }
+        syncAuthUI();
+        if (state.screen === 'leaderboard') {
+          renderLeaderboard();
+        }
+      });
+    }
+
+    if (window.__SUSUN_CLOUD) {
+      attachCloudBridge(window.__SUSUN_CLOUD);
+    } else {
+      window.addEventListener('susun-cloud-ready', (ev) => attachCloudBridge(ev.detail || window.__SUSUN_CLOUD), { once: true });
+    }
+
     // =========================================================================
     // 12. INPUT HANDLERS & SCORE SUBMISSION
     // =========================================================================
@@ -4480,7 +4910,38 @@
       profileMsg.classList.add('hidden-el');
       updateProfilePreview();
     });
-    profileForm.addEventListener('submit', (e) => {
+
+    const btnProfileAuthEl = document.getElementById('btnProfileAuth');
+    if (btnProfileAuthEl) {
+      btnProfileAuthEl.addEventListener('click', async () => {
+        const cloud = window.__SUSUN_CLOUD;
+        const authFb = document.getElementById('profileAuthFallback');
+        if (authFb) authFb.classList.add('hidden-el');
+        profileMsg.classList.add('hidden-el');
+        if (!cloud) return;
+
+        btnProfileAuthEl.disabled = true;
+        if (cloudAuthUser) {
+          btnProfileAuthEl.textContent = 'Keluar...';
+          await cloud.signOutGoogle();
+          syncAuthUI();
+        } else {
+          btnProfileAuthEl.textContent = 'Masuk...';
+          const res = await cloud.signInWithGoogle();
+          syncAuthUI();
+          if (!res.ok && !res.redirected) {
+            profileMsg.classList.remove('hidden-el');
+            profileMsg.className = 'text-[11px] font-bold text-red-700 leading-snug';
+            profileMsg.textContent = `⚠️ ${res.reason}`;
+            if (res.needsBrowserOpen) {
+              renderAuthFallback(authFb, res.standaloneUrl);
+            }
+          }
+        }
+      });
+    }
+
+    profileForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       const raw = (profileNameInput.value || '').trim();
       if (raw.length > 0) {
@@ -4496,6 +4957,9 @@
       saveData.country = draftProfileCountry;
       persistSave();
       refreshTitleStats();
+      if (window.__SUSUN_CLOUD && cloudAuthUser && saveData.lastPlayerName) {
+        await window.__SUSUN_CLOUD.syncProfileIdentity(saveData.lastPlayerName, saveData.country);
+      }
       closeProfile();
     });
 
@@ -4532,13 +4996,22 @@
     btnRandomName.addEventListener('click', () => {
       playerNameInput.value = SafeNameFilter.randomCleanName();
       submitScoreMsg.classList.add('hidden-el');
+      const fb = document.getElementById('submitAuthFallback');
+      if (fb) fb.classList.add('hidden-el');
     });
 
     submitScoreForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (state.submittedThisRun) return;
 
-      const builtFloors = Math.max(0, state.floors.length - 1);
+      const submitFallbackEl = document.getElementById('submitAuthFallback');
+      if (submitFallbackEl) submitFallbackEl.classList.add('hidden-el');
+
+      const prevBtnText = btnSubmitScore.textContent;
+      btnSubmitScore.disabled = true;
+      btnSubmitScore.textContent = 'Mengirim...';
+
+      const builtFloors = Math.max(1, state.floors.length - 1);
       const result = await submitScoreEntry(
         playerNameInput.value,
         builtFloors,
@@ -4548,10 +5021,17 @@
         saveData.country
       );
 
+      if (result.redirected) return;
+
       submitScoreMsg.classList.remove('hidden-el');
       if (!result.ok) {
+        btnSubmitScore.disabled = false;
+        btnSubmitScore.textContent = prevBtnText;
         submitScoreMsg.className = 'text-[11px] font-bold text-red-700 leading-snug';
         submitScoreMsg.textContent = `⚠️ ${result.reason}`;
+        if (result.needsBrowserOpen) {
+          renderAuthFallback(submitFallbackEl, result.standaloneUrl);
+        }
         return;
       }
 
@@ -4562,8 +5042,11 @@
       btnSubmitScore.textContent = 'Terkirim ✓';
       refreshTitleStats();
       submitScoreMsg.className = 'text-[11px] font-bold text-teal-800 leading-snug flex items-center justify-between gap-2';
+      const successText = result.keptHigherScore
+        ? `✓ Rekor tertinggimu (${result.keptHigherScore.toLocaleString('id-ID')} pts) tetap terjaga di Global!`
+        : (result.rank > 0 ? `🎉 Masuk Peringkat #${result.rank} Global!` : '🎉 Skor tercatat di Papan Global!');
       submitScoreMsg.innerHTML = `
-        <span>🎉 ${result.rank > 0 ? `Masuk Peringkat #${result.rank} Global!` : 'Skor berhasil disimpan!'}</span>
+        <span>${successText}</span>
         <button type="button" id="btnJumpLbAfterSubmit" class="underline text-amber-800 font-black shrink-0 cursor-pointer">Lihat 🏆</button>
       `;
       const jumpBtn = document.getElementById('btnJumpLbAfterSubmit');

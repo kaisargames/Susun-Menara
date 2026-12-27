@@ -1,0 +1,107 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// Collection scores (ID: {userId}, 1 personal-best doc per signed-in player, zero PII)
+//   - uid: string (required, immutable, == userId, size 1..128)
+//   - name: string (required, size 3..14, matches ^[A-Za-z0-9_ ]+$)
+//   - country: string (required, allowlisted country code)
+//   - floors: int (required, 1..500)
+//   - residents: int (required, 0..50000)
+//   - score: int (required, 1..500000, non-decreasing on update)
+//   - level: int (required, 1..6)
+//   - createdAt: timestamp (required, immutable, == request.time on create)
+//   - updatedAt: timestamp (required, == request.time on create/update)
+//
+// Access Matrix:
+// Collection scores ->
+//   get, list: public (intentionally public real-time game leaderboard, zero PII)
+//   create: owner only (request.auth.uid == userId && uid == userId && valid schema)
+//   update: owner only (request.auth.uid == userId && immutable uid/createdAt && score >= previous && valid schema)
+//   delete: owner only (request.auth.uid == userId)
+// All other paths -> denied by default.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidCountry(code) {
+      return code is string && code in [
+        'ID', 'MY', 'SG', 'JP', 'KR', 'TH', 'PH', 'VN',
+        'US', 'GB', 'AU', 'DE', 'FR', 'BR', 'IN', 'GL'
+      ];
+    }
+
+    function isValidScore(data) {
+      return hasRequiredFields(data, [
+          'uid', 'name', 'country', 'floors', 'residents', 'score', 'level', 'createdAt', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'uid', 'name', 'country', 'floors', 'residents', 'score', 'level', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.name is string
+        && data.name.size() >= 3
+        && data.name.size() <= 14
+        && data.name.trim().size() >= 3
+        && data.name.matches("^[A-Za-z0-9_ ]+$")
+        && isValidCountry(data.country)
+        && data.floors is int
+        && data.floors >= 1
+        && data.floors <= 500
+        && data.residents is int
+        && data.residents >= 0
+        && data.residents <= 50000
+        && data.score is int
+        && data.score >= 1
+        && data.score <= 500000
+        && data.level is int
+        && data.level >= 1
+        && data.level <= 6
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /scores/{userId} {
+      allow get, list: if true;
+
+      allow create: if isOwner(userId)
+        && isValidScore(request.resource.data)
+        && request.resource.data.uid == userId
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if isOwner(userId)
+        && isValidScore(request.resource.data)
+        && areImmutableFieldsUnchanged(['uid', 'createdAt'])
+        && request.resource.data.uid == userId
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.score >= resource.data.get('score', 0);
+
+      allow delete: if isOwner(userId);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
